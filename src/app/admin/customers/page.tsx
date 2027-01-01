@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Search,
   UserPlus,
@@ -33,7 +33,9 @@ import { STATUS_COLORS, formatBdt, formatDateShort } from "@/lib/constants";
 import { authFetch } from "@/lib/auth";
 
 function CustomersInner() {
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const searchParamsKey = searchParams.toString();
   const initialTab = searchParams.get("tab") === "requests" ? "requests" : "customers";
   const initialStatus = searchParams.get("status") || "All";
   const initialQuery = searchParams.get("q") || "";
@@ -116,6 +118,24 @@ function CustomersInner() {
     const data = await res.json();
     setCustomers(data.customers || []);
   }, [statusFilter, search, packageFilter, cableFilter, typeFilter, accountsFilter, zoneFilter, staticOnly]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(searchParamsKey);
+    const nextTab = params.get("tab") === "requests" ? "requests" : "customers";
+    const nextStatus = params.get("status") || "All";
+    const nextQuery = params.get("q") || "";
+    const nextAdd = params.get("add") === "1";
+    setTab(nextTab);
+    setStatusFilter(nextStatus);
+    setSearch(nextQuery);
+    setShowAdd(nextAdd);
+    setPackageFilter("All");
+    setCableFilter("All");
+    setTypeFilter("All");
+    setAccountsFilter("All");
+    setZoneFilter("All");
+    setStaticOnly(false);
+  }, [searchParamsKey]);
 
   useEffect(() => {
     loadMeta();
@@ -354,10 +374,21 @@ function CustomersInner() {
                 <button
                   key={st}
                   type="button"
-                  onClick={() => setStatusFilter(st)}
+                  onClick={() => {
+                    setStatusFilter(st);
+                    router.replace(
+                      st === "All"
+                        ? "/admin/customers"
+                        : `/admin/customers?status=${encodeURIComponent(st)}`
+                    );
+                  }}
                   className={`rounded-full px-3.5 py-1 text-xs font-bold transition cursor-pointer ${
                     statusFilter === st
-                      ? "bg-[#1e242b] text-white"
+                      ? st === "Online"
+                        ? "bg-emerald-600 text-white"
+                        : st === "Offline"
+                        ? "bg-rose-600 text-white"
+                        : "bg-[#1e242b] text-white"
                       : "bg-[var(--ul-surface)] border border-slate-200/70 opacity-80 hover:opacity-100"
                   }`}
                 >
