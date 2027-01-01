@@ -3,35 +3,18 @@
 import React, { useEffect, useState } from "react";
 import {
   Wallet,
-  Receipt,
   CreditCard,
   Plus,
   X,
-  CheckCircle2,
-  XCircle,
-  Clock,
-  Edit3,
 } from "lucide-react";
 import { AdminShell } from "@/components/AdminShell";
+import { PaymentCardsGrid } from "@/components/PaymentCardsGrid";
 import { ReceiptModal } from "@/components/ReceiptModal";
 import type { Customer, DashboardKPIs, PaymentMethod, PaymentRecord } from "@/lib/types";
-import { formatBdt, formatDateTime } from "@/lib/constants";
+import { formatBdt } from "@/lib/constants";
 import { authFetch } from "@/lib/auth";
 
 type StatusTab = "Pending" | "All" | "Verified" | "Rejected";
-
-const REJECT_PRESETS = ["Wrong TrxID", "Amount Mismatch", "Payment Not Received"];
-
-function statusBadge(status?: string) {
-  const st = status || "Verified";
-  if (st === "Pending") {
-    return { label: "Pending", cls: "bg-amber-100 text-amber-800 border-amber-200", icon: Clock };
-  }
-  if (st === "Rejected") {
-    return { label: "Not Received", cls: "bg-rose-100 text-rose-700 border-rose-200", icon: XCircle };
-  }
-  return { label: "Received", cls: "bg-emerald-100 text-emerald-700 border-emerald-200", icon: CheckCircle2 };
-}
 
 export default function AdminBillingPage() {
   const [kpis, setKpis] = useState<DashboardKPIs>();
@@ -41,9 +24,6 @@ export default function AdminBillingPage() {
   const [initializedTab, setInitializedTab] = useState(false);
   const [methodFilter, setMethodFilter] = useState("All");
   const [receipt, setReceipt] = useState<PaymentRecord | null>(null);
-  const [detailPayment, setDetailPayment] = useState<PaymentRecord | null>(null);
-  const [rejectTarget, setRejectTarget] = useState<PaymentRecord | null>(null);
-  const [rejectReason, setRejectReason] = useState("Payment Not Received");
   const [toast, setToast] = useState("");
 
   const [collectOpen, setCollectOpen] = useState(false);
@@ -94,36 +74,6 @@ export default function AdminBillingPage() {
     if (methodFilter !== "All" && p.method !== methodFilter) return false;
     return true;
   });
-
-  const handleStatusChange = async (
-    payment: PaymentRecord,
-    action: "confirm" | "reject" | "pending",
-    reason?: string
-  ) => {
-    const res = await authFetch(`/api/payments/${payment.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action,
-        reason: reason || rejectReason,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      if (action === "confirm") {
-        notify(`Bill marked Received for ${payment.customerCode} (${formatBdt(payment.amount)})`);
-      } else if (action === "reject") {
-        notify(`Bill marked Not Received for ${payment.customerCode}`);
-      } else {
-        notify(`Payment ${payment.receiptNo} moved back to Pending`);
-      }
-      setDetailPayment(data.payment);
-      setRejectTarget(null);
-      await load();
-    } else {
-      notify(data.error || "Update failed");
-    }
-  };
 
   const handleCollect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,115 +185,12 @@ export default function AdminBillingPage() {
         </div>
 
         {/* Payment Bill Cards Grid — NO side-scrolling on mobile or desktop! */}
-        {filteredPayments.length === 0 ? (
-          <div className="rounded-3xl border border-slate-200/80 bg-[var(--ul-surface)] p-10 text-center text-sm opacity-65">
-            No payments in this tab right now.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {filteredPayments.map((p) => {
-              const badge = statusBadge(p.status);
-              const BadgeIcon = badge.icon;
-              const isPending = p.status === "Pending";
-              return (
-                <div
-                  key={p.id}
-                  onClick={() => setDetailPayment(p)}
-                  className={`card-elevated rounded-2xl border p-4 bg-[var(--ul-surface)] shadow-sm space-y-3 cursor-pointer ${
-                    isPending ? "border-amber-300 ring-1 ring-amber-200/70" : "border-slate-200/80"
-                  }`}
-                >
-                  {/* Top row: Customer & Status */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="font-mono text-[11px] font-extrabold text-[#f5820d]">
-                        {p.customerCode} · {p.receiptNo}
-                      </span>
-                      <h3 className="text-base font-extrabold truncate">{p.customerName}</h3>
-                      <p className="text-[11px] opacity-60 truncate">
-                        {p.packageName} · {p.billMonth}
-                      </p>
-                    </div>
-                    <span
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold ${badge.cls}`}
-                    >
-                      <BadgeIcon className="h-3 w-3" />
-                      {badge.label}
-                    </span>
-                  </div>
-
-                  {/* Amount & TrxID Box */}
-                  <div className="rounded-xl bg-slate-500/5 border border-slate-200/60 p-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[10px] uppercase font-bold opacity-55">{p.method}</p>
-                      <p className="font-mono text-xs font-extrabold truncate mt-0.5">
-                        TrxID: {p.trxId}
-                      </p>
-                      {p.senderPhone ? (
-                        <p className="text-[10px] opacity-65 mt-0.5">From: {p.senderPhone}</p>
-                      ) : null}
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-xl font-extrabold text-[#f5820d]">{formatBdt(p.amount)}</p>
-                      <p className="text-[10px] opacity-55">{formatDateTime(p.createdAt)}</p>
-                    </div>
-                  </div>
-
-                  {p.status === "Rejected" && p.rejectionReason ? (
-                    <p className="text-[11px] font-semibold text-rose-600 bg-rose-500/10 rounded-lg px-2.5 py-1.5">
-                      Reason: {p.rejectionReason}
-                    </p>
-                  ) : null}
-
-                  {/* Direct Action Buttons */}
-                  <div
-                    className="flex flex-wrap gap-2 pt-1"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {isPending ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleStatusChange(p, "confirm")}
-                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Received
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRejectTarget(p);
-                            setRejectReason("Payment Not Received");
-                          }}
-                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
-                        >
-                          <XCircle className="h-3.5 w-3.5" /> Not Received
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setDetailPayment(p)}
-                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200/80 py-2 text-xs font-bold hover:border-[#f5820d] cursor-pointer"
-                        >
-                          <Edit3 className="h-3.5 w-3.5 text-[#f5820d]" /> Edit Status
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setReceipt(p)}
-                          className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-500/10 px-3 py-2 text-xs font-bold hover:bg-orange-500/20 hover:text-[#f5820d] cursor-pointer"
-                        >
-                          <Receipt className="h-3.5 w-3.5" /> Receipt
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <PaymentCardsGrid
+          payments={filteredPayments}
+          onUpdated={load}
+          onNotify={notify}
+          emptyText="No payments in this tab right now."
+        />
 
         {/* Due Customers Quick List */}
         <div className="rounded-3xl border border-slate-200/80 bg-[var(--ul-surface)] p-5 space-y-3">
@@ -375,168 +222,6 @@ export default function AdminBillingPage() {
           </div>
         </div>
       </div>
-
-      {/* Full Bill Details & Edit Status Modal (no horizontal scroll!) */}
-      {detailPayment ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-3xl bg-[var(--ul-surface)] text-[var(--ul-text)] p-6 shadow-2xl border border-slate-200/60 space-y-5 animate-fade-in-up">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200/60 pb-4">
-              <div>
-                <span className="font-mono text-xs font-extrabold text-[#f5820d]">
-                  {detailPayment.receiptNo} · {detailPayment.customerCode}
-                </span>
-                <h2 className="text-xl font-extrabold">{detailPayment.customerName}</h2>
-                <p className="text-xs opacity-60">CID {detailPayment.cid} · {detailPayment.packageName}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDetailPayment(null)}
-                className="rounded-lg p-1.5 hover:bg-slate-500/10 cursor-pointer"
-                aria-label="Close payment details"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="rounded-xl bg-slate-500/5 p-3">
-                <span className="opacity-55 block">Amount</span>
-                <strong className="text-lg text-[#f5820d]">{formatBdt(detailPayment.amount)}</strong>
-              </div>
-              <div className="rounded-xl bg-slate-500/5 p-3">
-                <span className="opacity-55 block">Current Status</span>
-                <strong className="text-sm">{statusBadge(detailPayment.status).label}</strong>
-              </div>
-              <div className="rounded-xl bg-slate-500/5 p-3">
-                <span className="opacity-55 block">Method</span>
-                <strong>{detailPayment.method}</strong>
-              </div>
-              <div className="rounded-xl bg-slate-500/5 p-3">
-                <span className="opacity-55 block">Transaction ID</span>
-                <strong className="font-mono">{detailPayment.trxId}</strong>
-              </div>
-              <div className="rounded-xl bg-slate-500/5 p-3">
-                <span className="opacity-55 block">Sender Number</span>
-                <strong className="font-mono">{detailPayment.senderPhone || "Not provided"}</strong>
-              </div>
-              <div className="rounded-xl bg-slate-500/5 p-3">
-                <span className="opacity-55 block">Source</span>
-                <strong>{detailPayment.source}</strong>
-              </div>
-              <div className="col-span-2 rounded-xl bg-slate-500/5 p-3">
-                <span className="opacity-55 block">Submitted / Date</span>
-                <strong>{formatDateTime(detailPayment.createdAt)} · {detailPayment.billMonth}</strong>
-              </div>
-              {detailPayment.rejectionReason ? (
-                <div className="col-span-2 rounded-xl bg-rose-500/10 text-rose-600 p-3 font-semibold">
-                  Note: {detailPayment.rejectionReason}
-                </div>
-              ) : null}
-            </div>
-
-            {/* Edit Payment Verification Status */}
-            <div className="space-y-2.5 pt-2 border-t border-slate-200/60">
-              <p className="text-xs font-extrabold uppercase tracking-wider opacity-65">
-                Update Bill Status (পেয়েছি / পাই নাই)
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleStatusChange(detailPayment, "confirm")}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                >
-                  <CheckCircle2 className="h-4 w-4" /> Received
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleStatusChange(detailPayment, "pending")}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 py-2.5 text-xs font-bold text-white hover:bg-amber-600 cursor-pointer"
-                >
-                  <Clock className="h-4 w-4" /> Pending
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRejectTarget(detailPayment);
-                    setRejectReason("Payment Not Received");
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
-                >
-                  <XCircle className="h-4 w-4" /> Not Received
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setReceipt(detailPayment);
-                setDetailPayment(null);
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200/80 py-2.5 text-xs font-bold hover:border-[#f5820d] cursor-pointer"
-            >
-              <Receipt className="h-4 w-4 text-[#f5820d]" /> View / Print Money Receipt
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Reject Reason Modal */}
-      {rejectTarget ? (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-3xl bg-[var(--ul-surface)] p-6 shadow-2xl space-y-4 text-xs">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-extrabold text-rose-600">Mark Not Received</h2>
-              <button type="button" onClick={() => setRejectTarget(null)} className="cursor-pointer">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <p className="opacity-70">
-              {rejectTarget.customerCode} · {rejectTarget.customerName} · TrxID{" "}
-              <strong className="font-mono">{rejectTarget.trxId}</strong>
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {REJECT_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setRejectReason(preset)}
-                  className={`rounded-full px-3 py-1 font-bold border cursor-pointer ${
-                    rejectReason === preset
-                      ? "bg-rose-600 text-white border-rose-600"
-                      : "border-slate-200/80"
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-            <input
-              type="text"
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="Custom reason..."
-              className="w-full rounded-xl border border-slate-200/80 bg-transparent px-3 py-2.5 outline-none"
-            />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => handleStatusChange(rejectTarget, "reject", rejectReason)}
-                className="flex-1 rounded-xl bg-rose-600 py-2.5 text-sm font-bold text-white cursor-pointer"
-              >
-                Confirm Not Received
-              </button>
-              <button
-                type="button"
-                onClick={() => setRejectTarget(null)}
-                className="rounded-xl border border-slate-200/80 px-4 py-2.5 font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       {/* Direct Admin Collect Payment Modal */}
       {collectOpen ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Users,
@@ -24,8 +24,9 @@ import {
   ClientGrowthBarChart,
   CustomerStatusDonut,
 } from "@/components/AdminCharts";
+import { PaymentCardsGrid } from "@/components/PaymentCardsGrid";
 import type { DashboardKPIs, DatabaseState } from "@/lib/types";
-import { formatBdt, formatDateTime } from "@/lib/constants";
+import { formatBdt } from "@/lib/constants";
 
 interface StateResponse extends DatabaseState {
   kpis: DashboardKPIs;
@@ -35,6 +36,22 @@ export default function AdminDashboardPage() {
   const [data, setData] = useState<StateResponse | null>(null);
   const [clockText, setClockText] = useState("");
   const [dateText, setDateText] = useState("");
+  const [toast, setToast] = useState("");
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(""), 3500);
+  }, []);
+
+  const loadState = useCallback(async () => {
+    try {
+      const res = await fetch("/api/state");
+      const json = await res.json();
+      setData(json);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
 
   useEffect(() => {
     const updateClock = () => {
@@ -57,12 +74,9 @@ export default function AdminDashboardPage() {
     };
     updateClock();
     const timer = window.setInterval(updateClock, 1000);
-    fetch("/api/state")
-      .then((r) => r.json())
-      .then(setData)
-      .catch(() => {});
+    loadState();
     return () => window.clearInterval(timer);
-  }, []);
+  }, [loadState]);
 
   const kpis = data?.kpis;
 
@@ -85,6 +99,11 @@ export default function AdminDashboardPage() {
   return (
     <AdminShell kpis={kpis}>
       <div className="space-y-6">
+        {toast ? (
+          <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-[#1e242b] text-white px-4 py-3 text-xs font-bold shadow-xl">
+            {toast}
+          </div>
+        ) : null}
         {/* Greeting Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -282,94 +301,66 @@ export default function AdminDashboardPage() {
           </div>
         </section>
 
-        {/* Last 10 Payments Table */}
+        {/* Last 10 Payments Cards (Zero Side-Scroll) */}
         <section className="rounded-3xl border border-slate-200/80 bg-[var(--ul-surface)] shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200/60 flex items-center justify-between">
+          <div className="px-5 sm:px-6 py-4 border-b border-slate-200/60 flex items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-extrabold">Last 10 Payments</h2>
-              <p className="text-xs opacity-60">Recent collections across bKash, Nagad, Rocket, TallyPay, SSLCommerz &amp; Cash</p>
+              <p className="text-xs opacity-60">Tap any bill card to view details, update status, or print receipt</p>
             </div>
-            <Link href="/admin/billing" className="text-xs font-bold text-[#d96b00] hover:underline">
+            <Link href="/admin/billing" className="shrink-0 text-xs font-bold text-[#d96b00] hover:underline">
               View All →
             </Link>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-500/5 uppercase font-bold opacity-65">
-                <tr>
-                  <th className="px-5 py-3">CID / Code</th>
-                  <th className="px-5 py-3">Customer</th>
-                  <th className="px-5 py-3">Collected By</th>
-                  <th className="px-5 py-3">Amount</th>
-                  <th className="px-5 py-3">Method</th>
-                  <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3">Date Time</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200/50">
-                {recentPayments.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-500/5">
-                    <td className="px-5 py-3 font-mono font-bold text-[#f5820d]">
-                      {p.customerCode} <span className="opacity-50 font-normal">({p.cid})</span>
-                    </td>
-                    <td className="px-5 py-3 font-semibold">{p.customerName}</td>
-                    <td className="px-5 py-3 opacity-80">{p.collectedBy}</td>
-                    <td className="px-5 py-3 font-extrabold text-emerald-600">{formatBdt(p.amount)}</td>
-                    <td className="px-5 py-3">{p.method}</td>
-                    <td className="px-5 py-3">
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          p.status === "Pending"
-                            ? "bg-amber-100 text-amber-800"
-                            : p.status === "Rejected"
-                            ? "bg-rose-100 text-rose-700"
-                            : "bg-emerald-100 text-emerald-700"
-                        }`}
-                      >
-                        {p.status === "Pending" ? "Pending" : p.status === "Rejected" ? "Not Received" : "Received"}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3 opacity-65">{formatDateTime(p.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="p-4 sm:p-5">
+            <PaymentCardsGrid
+              payments={recentPayments}
+              onUpdated={loadState}
+              onNotify={notify}
+              emptyText="No payments recorded yet."
+            />
           </div>
         </section>
 
-        {/* Own Manager Collection Summary */}
+        {/* Own Manager Collection Summary (Responsive Card Grid — Zero Side-Scroll) */}
         <section className="rounded-3xl border border-slate-200/80 bg-[var(--ul-surface)] shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200/60">
+          <div className="px-5 sm:px-6 py-4 border-b border-slate-200/60">
             <h2 className="text-base font-extrabold">Own Manager Collection Summary</h2>
             <p className="text-xs opacity-60">Monthly bill collection · January 2027</p>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-500/5 uppercase font-bold opacity-65">
-                <tr>
-                  <th className="px-5 py-3">Manager / POP</th>
-                  <th className="px-5 py-3">Bill Clients</th>
-                  <th className="px-5 py-3">Bill Amount</th>
-                  <th className="px-5 py-3">Received Clients</th>
-                  <th className="px-5 py-3">Received Amount</th>
-                  <th className="px-5 py-3">Collection (%)</th>
-                  <th className="px-5 py-3">Dues Clients</th>
-                  <th className="px-5 py-3">Dues Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr className="font-semibold">
-                  <td className="px-5 py-3.5 font-extrabold text-[#f5820d]">Upright Link</td>
-                  <td className="px-5 py-3.5">{kpis?.billedClientCount ?? 0}</td>
-                  <td className="px-5 py-3.5">{formatBdt(kpis?.monthlyBilled ?? 0)}</td>
-                  <td className="px-5 py-3.5">{kpis?.receivedClientCount ?? 0}</td>
-                  <td className="px-5 py-3.5 text-emerald-600">{formatBdt(kpis?.monthlyCollected ?? 0)}</td>
-                  <td className="px-5 py-3.5 font-bold">{kpis?.collectionPercent ?? 0}%</td>
-                  <td className="px-5 py-3.5">{kpis?.duesClientCount ?? 0}</td>
-                  <td className="px-5 py-3.5 text-rose-500">{formatBdt(kpis?.totalDue ?? 0)}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 sm:p-5 text-xs">
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Manager / POP</span>
+              <strong className="text-sm sm:text-base font-extrabold text-[#f5820d] block mt-1">Upright Link</strong>
+            </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Bill Clients</span>
+              <strong className="text-lg font-extrabold tabular-nums block mt-0.5">{kpis?.billedClientCount ?? 0}</strong>
+            </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Bill Amount</span>
+              <strong className="text-lg font-extrabold tabular-nums block mt-0.5">{formatBdt(kpis?.monthlyBilled ?? 0)}</strong>
+            </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Received Clients</span>
+              <strong className="text-lg font-extrabold tabular-nums block mt-0.5">{kpis?.receivedClientCount ?? 0}</strong>
+            </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Received Amount</span>
+              <strong className="text-lg font-extrabold text-emerald-600 tabular-nums block mt-0.5">{formatBdt(kpis?.monthlyCollected ?? 0)}</strong>
+            </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Collection (%)</span>
+              <strong className="text-lg font-extrabold tabular-nums block mt-0.5">{kpis?.collectionPercent ?? 0}%</strong>
+            </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Dues Clients</span>
+              <strong className="text-lg font-extrabold tabular-nums block mt-0.5">{kpis?.duesClientCount ?? 0}</strong>
+            </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-slate-500/5 p-3.5">
+              <span className="opacity-60 font-medium block">Dues Amount</span>
+              <strong className="text-lg font-extrabold text-rose-500 tabular-nums block mt-0.5">{formatBdt(kpis?.totalDue ?? 0)}</strong>
+            </div>
           </div>
         </section>
       </div>
