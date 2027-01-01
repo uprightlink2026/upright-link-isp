@@ -1,0 +1,7 @@
+node_modules
+android-app
+.vercel
+dist
+.git
+data/*.tmp
+data/uprightlink-db.json

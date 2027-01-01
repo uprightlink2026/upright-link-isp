@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: upright-link-isp
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev --no-audit --no-fund && npm run build
+    startCommand: node server/index.mjs
+    healthCheckPath: /api/state
+    envVars:
+      - key: NODE_ENV
+        value: production
