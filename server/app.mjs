@@ -1,9 +1,12 @@
 import express from "express";
 import cors from "cors";
 import crypto from "crypto";
+import pg from "pg";
 import path from "path";
 import { promises as fs, existsSync, readFileSync } from "fs";
 import { fileURLToPath } from "url";
+
+const { Pool } = pg;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +32,42 @@ const IS_VERCEL = Boolean(process.env.VERCEL);
 const DATA_DIR = IS_VERCEL ? "/tmp" : path.join(ROOT, "data");
 const DB_PATH = path.join(DATA_DIR, "uprightlink-db.json");
 const DIST_DIR = path.join(ROOT, "dist");
+const DATABASE_URL = String(process.env.DATABASE_URL || "").trim();
+const pgPool = DATABASE_URL
+  ? new Pool({
+      connectionString: DATABASE_URL,
+      ssl: /localhost|127\.0\.0\.1/.test(DATABASE_URL) ? false : { rejectUnauthorized: false },
+      max: 5,
+    })
+  : null;
+let pgInitialized = false;
+
+async function initPgTable() {
+  if (!pgPool || pgInitialized) return;
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS uprightlink_state (
+      id TEXT PRIMARY KEY,
+      payload JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  pgInitialized = true;
+}
+
+async function saveDbState(state) {
+  if (pgPool) {
+    await initPgTable();
+    await pgPool.query(
+      `INSERT INTO uprightlink_state (id, payload, updated_at)
+       VALUES ('main', $1::jsonb, NOW())
+       ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [JSON.stringify(state)]
+    );
+    return;
+  }
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(DB_PATH, JSON.stringify(state, null, 2), "utf-8");
+}
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
@@ -450,6 +489,34 @@ function createSeed() {
 let writeQueue = Promise.resolve();
 
 async function ensureDb() {
+  if (pgPool) {
+    await initPgTable();
+    const { rows } = await pgPool.query(
+      "SELECT payload FROM uprightlink_state WHERE id = 'main' LIMIT 1"
+    );
+    if (rows.length > 0 && rows[0].payload) {
+      const parsed = rows[0].payload;
+      if (Array.isArray(parsed.payments)) {
+        for (const p of parsed.payments) {
+          if (!p.status) p.status = "Verified";
+        }
+      }
+      if (ensureAuthUsers(parsed)) {
+        await saveDbState(parsed);
+      }
+      return parsed;
+    }
+    const seed = createSeed();
+    if (Array.isArray(seed.payments)) {
+      for (const p of seed.payments) {
+        if (!p.status) p.status = "Verified";
+      }
+    }
+    ensureAuthUsers(seed);
+    await saveDbState(seed);
+    return seed;
+  }
+
   try {
     let raw;
     try {
@@ -466,8 +533,7 @@ async function ensureDb() {
       }
     }
     if (ensureAuthUsers(parsed)) {
-      await fs.mkdir(DATA_DIR, { recursive: true });
-      await fs.writeFile(DB_PATH, JSON.stringify(parsed, null, 2), "utf-8");
+      await saveDbState(parsed);
     }
     return parsed;
   } catch {
@@ -478,8 +544,7 @@ async function ensureDb() {
       }
     }
     ensureAuthUsers(seed);
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(DB_PATH, JSON.stringify(seed, null, 2), "utf-8");
+    await saveDbState(seed);
     return seed;
   }
 }
@@ -489,8 +554,7 @@ async function updateDb(mutator) {
   const task = async () => {
     const state = await ensureDb();
     out = await mutator(state);
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(DB_PATH, JSON.stringify(state, null, 2), "utf-8");
+    await saveDbState(state);
   };
   writeQueue = writeQueue.then(task, task);
   await writeQueue;
@@ -820,7 +884,12 @@ app.delete("/api/auth/users/:id", requireAdmin, async (req, res) => {
 app.get("/api/state", async (_req, res) => {
   const state = await ensureDb();
   const { authUsers: _hidden, ...publicState } = state;
-  res.json({ ...publicState, packages: attachPackageCounts(state), kpis: computeKpis(state) });
+  res.json({
+    ...publicState,
+    storageMode: pgPool ? "postgresql" : "local-json",
+    packages: attachPackageCounts(state),
+    kpis: computeKpis(state),
+  });
 });
 
 app.get("/api/packages", async (_req, res) => {
