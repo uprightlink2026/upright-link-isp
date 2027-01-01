@@ -91,6 +91,10 @@ function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
+function isSuperAdminUser(u) {
+  return Boolean(u && (u.id === "usr-admin-1" || u.isSuperAdmin === true));
+}
+
 function publicUser(u) {
   return {
     id: u.id,
@@ -98,6 +102,7 @@ function publicUser(u) {
     username: u.username,
     email: u.email,
     role: u.role,
+    isSuperAdmin: isSuperAdminUser(u),
     active: u.active !== false,
     createdAt: u.createdAt,
     updatedAt: u.updatedAt || u.createdAt,
@@ -141,7 +146,11 @@ function verifyTokenPayload(token) {
 }
 
 function ensureAuthUsers(state) {
-  if (!Array.isArray(state.authUsers)) state.authUsers = [];
+  let dirty = false;
+  if (!Array.isArray(state.authUsers)) {
+    state.authUsers = [];
+    dirty = true;
+  }
   const hasActiveAdmin = state.authUsers.some((u) => u.role === "Admin" && u.active !== false);
   if (!hasActiveAdmin && process.env.ADMIN_PASSWORD) {
     const now = new Date().toISOString();
@@ -151,14 +160,28 @@ function ensureAuthUsers(state) {
       username: String(process.env.ADMIN_USERNAME || "admin").trim(),
       email: String(process.env.ADMIN_EMAIL || "admin@uprightlink.com").trim().toLowerCase(),
       role: "Admin",
+      isSuperAdmin: true,
       active: true,
       passwordHash: hashPassword(process.env.ADMIN_PASSWORD),
       createdAt: now,
       updatedAt: now,
     });
-    return true;
+    dirty = true;
   }
-  return false;
+  const existingSuper = state.authUsers.find((u) => isSuperAdminUser(u));
+  if (existingSuper) {
+    if (existingSuper.isSuperAdmin !== true) {
+      existingSuper.isSuperAdmin = true;
+      dirty = true;
+    }
+  } else {
+    const firstActiveAdmin = state.authUsers.find((u) => u.role === "Admin" && u.active !== false);
+    if (firstActiveAdmin) {
+      firstActiveAdmin.isSuperAdmin = true;
+      dirty = true;
+    }
+  }
+  return dirty;
 }
 
 async function resolveAuthUser(req) {
@@ -181,6 +204,16 @@ async function requireAdmin(req, res, next) {
   const user = await resolveAuthUser(req);
   if (!user) return res.status(401).json({ error: "Authentication required. Please sign in." });
   if (user.role !== "Admin") return res.status(403).json({ error: "Admin permission required." });
+  req.authUser = user;
+  next();
+}
+
+async function requireSuperAdmin(req, res, next) {
+  const user = await resolveAuthUser(req);
+  if (!user) return res.status(401).json({ error: "Authentication required. Please sign in." });
+  if (!isSuperAdminUser(user)) {
+    return res.status(403).json({ error: "Only the primary account owner can manage other staff accounts." });
+  }
   req.authUser = user;
   next();
 }
@@ -761,12 +794,12 @@ app.patch("/api/auth/me", requireStaff, async (req, res) => {
   res.json({ user: result.user });
 });
 
-app.get("/api/auth/users", requireAdmin, async (_req, res) => {
+app.get("/api/auth/users", requireSuperAdmin, async (_req, res) => {
   const state = await ensureDb();
   res.json({ users: (state.authUsers || []).map(publicUser) });
 });
 
-app.post("/api/auth/users", requireAdmin, async (req, res) => {
+app.post("/api/auth/users", requireSuperAdmin, async (req, res) => {
   const b = req.body || {};
   const name = String(b.name || "").trim();
   const username = String(b.username || "").trim();
@@ -799,6 +832,7 @@ app.post("/api/auth/users", requireAdmin, async (req, res) => {
       username,
       email,
       role,
+      isSuperAdmin: false,
       active: true,
       passwordHash: hashPassword(password),
       createdAt: now,
@@ -812,13 +846,25 @@ app.post("/api/auth/users", requireAdmin, async (req, res) => {
   res.status(201).json({ user: result.user });
 });
 
-app.patch("/api/auth/users/:id", requireAdmin, async (req, res) => {
+app.patch("/api/auth/users/:id", requireSuperAdmin, async (req, res) => {
   const { id } = req.params;
   const b = req.body || {};
 
   const result = await updateDb((state) => {
     const user = (state.authUsers || []).find((u) => u.id === id);
     if (!user) return { status: 404, error: "User not found." };
+
+    const targetIsSuper = isSuperAdminUser(user);
+    const callerIsSuper = isSuperAdminUser(req.authUser);
+    if (targetIsSuper && !callerIsSuper) {
+      return { status: 404, error: "User not found." };
+    }
+    if (targetIsSuper && b.active === false) {
+      return { status: 400, error: "Primary Super Admin cannot be disabled." };
+    }
+    if (targetIsSuper && b.role && b.role !== "Admin") {
+      return { status: 400, error: "Primary Super Admin cannot be demoted." };
+    }
 
     const activeAdmins = state.authUsers.filter((u) => u.role === "Admin" && u.active !== false);
     const isLastAdmin = user.role === "Admin" && user.active !== false && activeAdmins.length <= 1;
@@ -866,7 +912,7 @@ app.patch("/api/auth/users/:id", requireAdmin, async (req, res) => {
   res.json({ user: result.user });
 });
 
-app.delete("/api/auth/users/:id", requireAdmin, async (req, res) => {
+app.delete("/api/auth/users/:id", requireSuperAdmin, async (req, res) => {
   const { id } = req.params;
   if (id === req.authUser.id) {
     return res.status(400).json({ error: "You cannot delete your own active account." });
@@ -874,6 +920,12 @@ app.delete("/api/auth/users/:id", requireAdmin, async (req, res) => {
   const result = await updateDb((state) => {
     const user = (state.authUsers || []).find((u) => u.id === id);
     if (!user) return { status: 404, error: "User not found." };
+    if (isSuperAdminUser(user)) {
+      if (!isSuperAdminUser(req.authUser)) {
+        return { status: 404, error: "User not found." };
+      }
+      return { status: 400, error: "Primary Super Admin account cannot be removed." };
+    }
     const activeAdmins = state.authUsers.filter((u) => u.role === "Admin" && u.active !== false);
     if (user.role === "Admin" && user.active !== false && activeAdmins.length <= 1) {
       return { status: 400, error: "Cannot delete the last active Admin." };

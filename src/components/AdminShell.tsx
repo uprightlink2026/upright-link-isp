@@ -322,7 +322,10 @@ export function AdminShell({
         >
           <div className="flex h-16 items-center justify-between px-4 border-b border-inherit">
             <Link href="/admin">
-              <BrandLogo variant={dark ? "dark" : "light"} subtitle={isAdmin ? "Admin Panel" : "Moderator Panel"} />
+              <BrandLogo
+                variant={dark ? "dark" : "light"}
+                subtitle={user.isSuperAdmin ? "Super Admin" : isAdmin ? "Admin Panel" : "Moderator Panel"}
+              />
             </Link>
             <button
               type="button"
@@ -421,7 +424,7 @@ export function AdminShell({
                   }`}
                 >
                   {isAdmin ? <ShieldCheck className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
-                  {user.role}
+                  {user.isSuperAdmin ? "Super Admin" : user.role}
                 </span>
               </div>
               <p className="text-[11px] opacity-60 truncate mt-0.5">@{user.username}</p>
@@ -495,7 +498,7 @@ export function AdminShell({
                 title="Account Settings"
               >
                 {isAdmin ? <ShieldCheck className="h-3.5 w-3.5" /> : <Shield className="h-3.5 w-3.5" />}
-                <span>{user.role}</span>
+                <span>{user.isSuperAdmin ? "Super Admin" : user.role}</span>
               </Link>
 
               <Link

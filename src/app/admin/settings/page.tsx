@@ -31,6 +31,7 @@ import { authFetch } from "@/lib/auth";
 function SettingsContent() {
   const { user, refreshUser } = useAdminUser();
   const isAdmin = user?.role === "Admin";
+  const isSuperAdmin = Boolean(user?.isSuperAdmin);
 
   const [kpis, setKpis] = useState<DashboardKPIs>();
   const [settings, setSettings] = useState<CompanySettings | null>(null);
@@ -86,14 +87,16 @@ function SettingsContent() {
     setSettings(data.settings);
     setZones(data.zones || []);
     setSmsLogs(data.smsLogs || []);
-    if (isAdmin) {
+    if (isSuperAdmin) {
       const uRes = await authFetch("/api/auth/users");
       if (uRes.ok) {
         const uData = await uRes.json();
         setStaff(uData.users || []);
       }
+    } else {
+      setStaff([]);
     }
-  }, [isAdmin]);
+  }, [isSuperAdmin]);
 
   useEffect(() => {
     load();
@@ -294,11 +297,17 @@ function SettingsContent() {
 
       <div>
         <h1 className="text-2xl font-extrabold">
-          {isAdmin ? "Settings, Admin Security & Moderators" : "My Account & Security"}
+          {isSuperAdmin
+            ? "Settings, Super Admin & Team"
+            : isAdmin
+            ? "Settings & My Account"
+            : "My Account & Security"}
         </h1>
         <p className="text-xs opacity-60">
-          {isAdmin
-            ? "Update your Admin ID & password, manage Moderator accounts, and configure Upright Link settings."
+          {isSuperAdmin
+            ? "Update your Super Admin ID & password, manage all Admin & Moderator accounts, and configure Upright Link settings."
+            : isAdmin
+            ? "Update your own ID & password and configure Upright Link system settings."
             : "Update your display name, login ID, and password. System settings are Admin-only."}
         </p>
       </div>
@@ -312,7 +321,7 @@ function SettingsContent() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-extrabold flex items-center gap-2">
             <UserCog className="h-5 w-5 text-[#f5820d]" />
-            My Account &amp; Password ({user?.role})
+            My Account &amp; Password ({user?.isSuperAdmin ? "Super Admin" : user?.role})
           </h2>
           <span className="rounded-full bg-orange-100 px-3 py-1 text-[11px] font-bold text-[#d96b00]">
             ID: @{user?.username}
@@ -397,8 +406,8 @@ function SettingsContent() {
         </button>
       </form>
 
-      {/* Moderator & Staff Management (Admin only) */}
-      {isAdmin ? (
+      {/* Moderator & Admin Team Management (Super Admin ONLY) */}
+      {isSuperAdmin ? (
         <div className="rounded-3xl border border-slate-200/80 bg-[var(--ul-surface)] p-6 space-y-5 text-xs">
           <div>
             <h2 className="text-base font-extrabold flex items-center gap-2">
@@ -459,10 +468,13 @@ function SettingsContent() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {staff.map((u) => {
               const isSelf = u.id === user?.id;
+              const isSuper = Boolean(u.isSuperAdmin);
               return (
                 <div
                   key={u.id}
-                  className="rounded-2xl border border-slate-200/70 p-4 flex flex-col gap-3"
+                  className={`rounded-2xl border p-4 flex flex-col gap-3 ${
+                    isSuper ? "border-orange-300 bg-orange-50/40" : "border-slate-200/70"
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -476,8 +488,13 @@ function SettingsContent() {
                           }`}
                         >
                           {u.role === "Admin" ? <ShieldCheck className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
-                          {u.role}
+                          {isSuper ? "Super Admin" : u.role}
                         </span>
+                        {isSuper ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#1e242b] px-2 py-0.5 text-[10px] font-bold text-white">
+                            Hidden from others
+                          </span>
+                        ) : null}
                         <span
                           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
                             u.active
@@ -505,7 +522,7 @@ function SettingsContent() {
                     >
                       <KeyRound className="h-3 w-3" /> Reset Password
                     </button>
-                    {!isSelf ? (
+                    {!isSelf && !isSuper ? (
                       <>
                         <button
                           type="button"
@@ -530,7 +547,9 @@ function SettingsContent() {
                         </button>
                       </>
                     ) : (
-                      <span className="ml-auto text-[10px] font-bold opacity-50">You</span>
+                      <span className="ml-auto text-[10px] font-bold opacity-55">
+                        {isSuper ? "Protected Owner" : "You"}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -574,7 +593,9 @@ function SettingsContent() {
         <div className="rounded-3xl border border-blue-200/80 bg-blue-50/60 p-5 text-xs text-blue-800 flex items-center gap-3">
           <Shield className="h-5 w-5 shrink-0" />
           <p>
-            You are signed in as a <strong>Moderator</strong>. Company branding, payment gateways, SMS center, POP zones, and staff management are restricted to Admins.
+            {isAdmin
+              ? "You can update your own ID and password above. Managing or resetting other staff accounts is restricted."
+              : "You are signed in as a Moderator. Company branding, payment gateways, SMS center, POP zones, and staff management are restricted."}
           </p>
         </div>
       )}

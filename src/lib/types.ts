@@ -6,6 +6,7 @@ export interface AuthUser {
   username: string;
   email: string;
   role: AuthRole;
+  isSuperAdmin?: boolean;
   active: boolean;
   createdAt: string;
   updatedAt?: string;
