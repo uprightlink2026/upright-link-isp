@@ -16,6 +16,7 @@ import { AdminShell } from "@/components/AdminShell";
 import { ReceiptModal } from "@/components/ReceiptModal";
 import type { Customer, DashboardKPIs, PaymentMethod, PaymentRecord } from "@/lib/types";
 import { formatBdt, formatDateTime } from "@/lib/constants";
+import { authFetch } from "@/lib/auth";
 
 type StatusTab = "Pending" | "All" | "Verified" | "Rejected";
 
@@ -99,13 +100,12 @@ export default function AdminBillingPage() {
     action: "confirm" | "reject" | "pending",
     reason?: string
   ) => {
-    const res = await fetch(`/api/payments/${payment.id}`, {
+    const res = await authFetch(`/api/payments/${payment.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action,
         reason: reason || rejectReason,
-        verifiedBy: "Admin Panel",
       }),
     });
     const data = await res.json();
@@ -127,7 +127,7 @@ export default function AdminBillingPage() {
 
   const handleCollect = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch("/api/payments", {
+    const res = await authFetch("/api/payments", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -138,7 +138,6 @@ export default function AdminBillingPage() {
         billMonth: collectMonth,
         method: collectMethod,
         source: "Admin Desk",
-        collectedBy: "Admin Billing Desk",
       }),
     });
     const data = await res.json();

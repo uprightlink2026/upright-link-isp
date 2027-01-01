@@ -30,6 +30,7 @@ import type {
   PaymentRecord,
 } from "@/lib/types";
 import { STATUS_COLORS, formatBdt, formatDateShort } from "@/lib/constants";
+import { authFetch } from "@/lib/auth";
 
 function CustomersInner() {
   const searchParams = useSearchParams();
@@ -93,7 +94,7 @@ function CustomersInner() {
   const loadMeta = useCallback(async () => {
     const [st, rq] = await Promise.all([
       fetch("/api/state").then((r) => r.json()),
-      fetch("/api/requests").then((r) => r.json()),
+      authFetch("/api/requests").then((r) => r.json()),
     ]);
     setKpis(st.kpis);
     setPackages(st.packages || []);
@@ -111,7 +112,7 @@ function CustomersInner() {
     if (accountsFilter !== "All") qs.set("accountsStatus", accountsFilter);
     if (zoneFilter !== "All") qs.set("zone", zoneFilter);
     if (staticOnly) qs.set("staticIpOnly", "true");
-    const res = await fetch(`/api/customers?${qs.toString()}`);
+    const res = await authFetch(`/api/customers?${qs.toString()}`);
     const data = await res.json();
     setCustomers(data.customers || []);
   }, [statusFilter, search, packageFilter, cableFilter, typeFilter, accountsFilter, zoneFilter, staticOnly]);
@@ -126,7 +127,7 @@ function CustomersInner() {
 
   const handleAddCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch("/api/customers", {
+    const res = await authFetch("/api/customers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(newForm),
@@ -142,7 +143,7 @@ function CustomersInner() {
   };
 
   const handleCustomerPatch = async (id: string, payload: Record<string, unknown>, msg: string) => {
-    const res = await fetch(`/api/customers/${id}`, {
+    const res = await authFetch(`/api/customers/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -158,7 +159,7 @@ function CustomersInner() {
 
   const handleCollectPayment = async (c: Customer) => {
     const amount = c.dueAmount > 0 ? c.dueAmount : c.monthlyFee || 500;
-    const res = await fetch("/api/payments", {
+    const res = await authFetch("/api/payments", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -180,7 +181,7 @@ function CustomersInner() {
   };
 
   const handleBulkExtend = async () => {
-    const res = await fetch("/api/customers/bulk-extend", {
+    const res = await authFetch("/api/customers/bulk-extend", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target: bulkTarget, days: bulkDays }),
@@ -240,7 +241,7 @@ function CustomersInner() {
       return obj;
     });
 
-    const res = await fetch("/api/customers/import", {
+    const res = await authFetch("/api/customers/import", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ rows }),
@@ -255,7 +256,7 @@ function CustomersInner() {
   };
 
   const handleRequestAction = async (id: string, status: "Approved" | "Rejected" | "Scheduled") => {
-    const res = await fetch(`/api/requests/${id}`, {
+    const res = await authFetch(`/api/requests/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),

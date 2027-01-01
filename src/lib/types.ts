@@ -1,3 +1,16 @@
+export type AuthRole = "Admin" | "Moderator";
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  username: string;
+  email: string;
+  role: AuthRole;
+  active: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export type CustomerStatus =
   | "Active"
   | "Expired"

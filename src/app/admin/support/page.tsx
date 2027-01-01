@@ -5,6 +5,7 @@ import { Headphones, Plus, X } from "lucide-react";
 import { AdminShell } from "@/components/AdminShell";
 import type { DashboardKPIs, SupportTicket, TicketCategory, TicketStatus } from "@/lib/types";
 import { ISSUE_CODES, TECHNICIANS, formatDateTime } from "@/lib/constants";
+import { authFetch } from "@/lib/auth";
 
 export default function AdminSupportPage() {
   const [kpis, setKpis] = useState<DashboardKPIs>();
@@ -34,7 +35,7 @@ export default function AdminSupportPage() {
   }, []);
 
   const updateTicket = async (id: string, patch: Partial<SupportTicket>) => {
-    const res = await fetch(`/api/tickets/${id}`, {
+    const res = await authFetch(`/api/tickets/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -44,7 +45,7 @@ export default function AdminSupportPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch("/api/tickets", {
+    const res = await authFetch("/api/tickets", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(newTicket),

@@ -5,3 +5,5 @@ dist
 .git
 data/*.tmp
 data/uprightlink-db.json
+.env
+.env.*

@@ -5,6 +5,7 @@ import { Plus, Trash2, Edit3, X, Package as PackageIcon } from "lucide-react";
 import { AdminShell } from "@/components/AdminShell";
 import type { DashboardKPIs, PackagePlan } from "@/lib/types";
 import { formatBdt } from "@/lib/constants";
+import { authFetch } from "@/lib/auth";
 
 export default function AdminPackagesPage() {
   const [packages, setPackages] = useState<PackagePlan[]>([]);
@@ -74,7 +75,7 @@ export default function AdminPackagesPage() {
     e.preventDefault();
     const url = editing ? `/api/packages/${editing.id}` : "/api/packages";
     const method = editing ? "PATCH" : "POST";
-    const res = await fetch(url, {
+    const res = await authFetch(url, {
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(form),
@@ -84,11 +85,15 @@ export default function AdminPackagesPage() {
       setMsg(editing ? "Package updated & synced to public site." : "New package added & live on public site.");
       setTimeout(() => setMsg(""), 3000);
       load();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setMsg(data.error || "Admin permission required to edit packages.");
+      setTimeout(() => setMsg(""), 3500);
     }
   };
 
   const handleDelete = async (id: string) => {
-    const res = await fetch(`/api/packages/${id}`, { method: "DELETE" });
+    const res = await authFetch(`/api/packages/${id}`, { method: "DELETE" });
     const data = await res.json();
     if (!res.ok) {
       setMsg(data.error || "Cannot delete package.");

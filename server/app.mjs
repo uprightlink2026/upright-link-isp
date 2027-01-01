@@ -1,17 +1,150 @@
 import express from "express";
 import cors from "cors";
+import crypto from "crypto";
 import path from "path";
-import { promises as fs } from "fs";
+import { promises as fs, existsSync, readFileSync } from "fs";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
+
+// Optional local .env loader (does not override real environment variables)
+const ENV_PATH = path.join(ROOT, ".env");
+if (existsSync(ENV_PATH)) {
+  const envContent = readFileSync(ENV_PATH, "utf-8");
+  for (const line of envContent.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, "");
+    if (key && process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
 const BUNDLED_DB_PATH = path.join(ROOT, "data", "uprightlink-db.json");
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const DATA_DIR = IS_VERCEL ? "/tmp" : path.join(ROOT, "data");
 const DB_PATH = path.join(DATA_DIR, "uprightlink-db.json");
 const DIST_DIR = path.join(ROOT, "dist");
+
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const revokedTokens = new Set();
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(password), salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!password || !storedHash || typeof storedHash !== "string") return false;
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const actualBuf = crypto.scryptSync(String(password), salt, 64);
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function publicUser(u) {
+  return {
+    id: u.id,
+    name: u.name,
+    username: u.username,
+    email: u.email,
+    role: u.role,
+    active: u.active !== false,
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt || u.createdAt,
+  };
+}
+
+function issueToken(userId) {
+  const payload = {
+    uid: userId,
+    iat: Date.now(),
+    exp: Date.now() + TOKEN_TTL_MS,
+    jti: crypto.randomBytes(12).toString("hex"),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function parseBearerToken(req) {
+  const auth = String(req.headers.authorization || "");
+  if (!auth.startsWith("Bearer ")) return "";
+  return auth.slice(7).trim();
+}
+
+function verifyTokenPayload(token) {
+  if (!token || revokedTokens.has(token)) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto.createHmac("sha256", SESSION_SECRET).update(encoded).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf-8"));
+    if (!payload?.uid || !payload?.exp || payload.exp < Date.now()) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function ensureAuthUsers(state) {
+  if (!Array.isArray(state.authUsers)) state.authUsers = [];
+  const hasActiveAdmin = state.authUsers.some((u) => u.role === "Admin" && u.active !== false);
+  if (!hasActiveAdmin && process.env.ADMIN_PASSWORD) {
+    const now = new Date().toISOString();
+    state.authUsers.push({
+      id: "usr-admin-1",
+      name: String(process.env.ADMIN_NAME || "Upright Link Admin").trim(),
+      username: String(process.env.ADMIN_USERNAME || "admin").trim(),
+      email: String(process.env.ADMIN_EMAIL || "admin@uprightlink.com").trim().toLowerCase(),
+      role: "Admin",
+      active: true,
+      passwordHash: hashPassword(process.env.ADMIN_PASSWORD),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return true;
+  }
+  return false;
+}
+
+async function resolveAuthUser(req) {
+  const token = parseBearerToken(req);
+  const payload = verifyTokenPayload(token);
+  if (!payload) return null;
+  const state = await ensureDb();
+  const user = (state.authUsers || []).find((u) => u.id === payload.uid && u.active !== false);
+  return user || null;
+}
+
+async function requireStaff(req, res, next) {
+  const user = await resolveAuthUser(req);
+  if (!user) return res.status(401).json({ error: "Authentication required. Please sign in." });
+  req.authUser = user;
+  next();
+}
+
+async function requireAdmin(req, res, next) {
+  const user = await resolveAuthUser(req);
+  if (!user) return res.status(401).json({ error: "Authentication required. Please sign in." });
+  if (user.role !== "Admin") return res.status(403).json({ error: "Admin permission required." });
+  req.authUser = user;
+  next();
+}
 
 const PACKAGES = [
   {
@@ -332,6 +465,10 @@ async function ensureDb() {
         if (!p.status) p.status = "Verified";
       }
     }
+    if (ensureAuthUsers(parsed)) {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      await fs.writeFile(DB_PATH, JSON.stringify(parsed, null, 2), "utf-8");
+    }
     return parsed;
   } catch {
     const seed = createSeed();
@@ -340,6 +477,7 @@ async function ensureDb() {
         if (!p.status) p.status = "Verified";
       }
     }
+    ensureAuthUsers(seed);
     await fs.mkdir(DATA_DIR, { recursive: true });
     await fs.writeFile(DB_PATH, JSON.stringify(seed, null, 2), "utf-8");
     return seed;
@@ -465,9 +603,224 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: "2mb" }));
 
+// --- Auth & Account Management (Admin & Moderator) ---
+app.post("/api/auth/login", async (req, res) => {
+  const b = req.body || {};
+  const identifier = String(b.identifier || b.username || b.email || "").trim().toLowerCase();
+  const password = String(b.password || "");
+  if (!identifier || !password) {
+    return res.status(400).json({ error: "Please enter your ID/email and password." });
+  }
+  const state = await ensureDb();
+  const users = state.authUsers || [];
+  if (!users.some((u) => u.role === "Admin" && u.active !== false)) {
+    return res.status(503).json({ error: "Admin login is not configured on this server." });
+  }
+  const user = users.find(
+    (u) =>
+      u.active !== false &&
+      (String(u.username || "").toLowerCase() === identifier ||
+        String(u.email || "").toLowerCase() === identifier)
+  );
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    return res.status(401).json({ error: "Invalid ID/email or password." });
+  }
+  const token = issueToken(user.id);
+  res.json({ token, user: publicUser(user) });
+});
+
+app.get("/api/auth/me", requireStaff, async (req, res) => {
+  res.json({ user: publicUser(req.authUser) });
+});
+
+app.post("/api/auth/logout", (req, res) => {
+  const token = parseBearerToken(req);
+  if (token) revokedTokens.add(token);
+  res.json({ ok: true });
+});
+
+app.patch("/api/auth/me", requireStaff, async (req, res) => {
+  const b = req.body || {};
+  const currentPassword = String(b.currentPassword || "");
+  const newName = b.name !== undefined ? String(b.name).trim() : undefined;
+  const newUsername = b.username !== undefined ? String(b.username).trim() : undefined;
+  const newEmail = b.email !== undefined ? String(b.email).trim().toLowerCase() : undefined;
+  const newPassword = b.newPassword !== undefined ? String(b.newPassword) : "";
+
+  const result = await updateDb((state) => {
+    const idx = (state.authUsers || []).findIndex((u) => u.id === req.authUser.id);
+    if (idx === -1) return { status: 404, error: "Account not found." };
+    const user = state.authUsers[idx];
+
+    const changingSensitive =
+      (newUsername !== undefined && newUsername.toLowerCase() !== String(user.username).toLowerCase()) ||
+      (newEmail !== undefined && newEmail !== String(user.email).toLowerCase()) ||
+      Boolean(newPassword);
+
+    if (changingSensitive && !verifyPassword(currentPassword, user.passwordHash)) {
+      return { status: 401, error: "Current password is incorrect." };
+    }
+    if (newUsername !== undefined) {
+      if (newUsername.length < 3 || /\s/.test(newUsername)) {
+        return { status: 400, error: "Username must be at least 3 characters with no spaces." };
+      }
+      const dup = state.authUsers.some(
+        (u) => u.id !== user.id && String(u.username).toLowerCase() === newUsername.toLowerCase()
+      );
+      if (dup) return { status: 409, error: "That username is already taken." };
+      user.username = newUsername;
+    }
+    if (newEmail !== undefined) {
+      if (!newEmail.includes("@")) {
+        return { status: 400, error: "Please enter a valid email address." };
+      }
+      const dup = state.authUsers.some(
+        (u) => u.id !== user.id && String(u.email).toLowerCase() === newEmail
+      );
+      if (dup) return { status: 409, error: "That email is already in use." };
+      user.email = newEmail;
+    }
+    if (newName !== undefined && newName.length > 0) user.name = newName;
+    if (newPassword) {
+      if (newPassword.length < 6) {
+        return { status: 400, error: "New password must be at least 6 characters." };
+      }
+      user.passwordHash = hashPassword(newPassword);
+    }
+    user.updatedAt = new Date().toISOString();
+    return { status: 200, user: publicUser(user) };
+  });
+
+  if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+  res.json({ user: result.user });
+});
+
+app.get("/api/auth/users", requireAdmin, async (_req, res) => {
+  const state = await ensureDb();
+  res.json({ users: (state.authUsers || []).map(publicUser) });
+});
+
+app.post("/api/auth/users", requireAdmin, async (req, res) => {
+  const b = req.body || {};
+  const name = String(b.name || "").trim();
+  const username = String(b.username || "").trim();
+  const email = String(b.email || "").trim().toLowerCase();
+  const password = String(b.password || "");
+  const role = b.role === "Admin" ? "Admin" : "Moderator";
+
+  if (!name || username.length < 3 || /\s/.test(username)) {
+    return res.status(400).json({ error: "Name and username (3+ chars, no spaces) are required." });
+  }
+  if (!email || !email.includes("@")) {
+    return res.status(400).json({ error: "A valid email address is required." });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: "Password must be at least 6 characters." });
+  }
+
+  const result = await updateDb((state) => {
+    if (!Array.isArray(state.authUsers)) state.authUsers = [];
+    const dup = state.authUsers.some(
+      (u) =>
+        String(u.username).toLowerCase() === username.toLowerCase() ||
+        String(u.email).toLowerCase() === email
+    );
+    if (dup) return { status: 409, error: "Username or email already exists." };
+    const now = new Date().toISOString();
+    const user = {
+      id: `usr-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+      name,
+      username,
+      email,
+      role,
+      active: true,
+      passwordHash: hashPassword(password),
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.authUsers.push(user);
+    return { status: 201, user: publicUser(user) };
+  });
+
+  if (result.status !== 201) return res.status(result.status).json({ error: result.error });
+  res.status(201).json({ user: result.user });
+});
+
+app.patch("/api/auth/users/:id", requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  const b = req.body || {};
+
+  const result = await updateDb((state) => {
+    const user = (state.authUsers || []).find((u) => u.id === id);
+    if (!user) return { status: 404, error: "User not found." };
+
+    const activeAdmins = state.authUsers.filter((u) => u.role === "Admin" && u.active !== false);
+    const isLastAdmin = user.role === "Admin" && user.active !== false && activeAdmins.length <= 1;
+
+    if (b.active === false && isLastAdmin) {
+      return { status: 400, error: "Cannot disable the last active Admin." };
+    }
+    if (b.role && b.role !== "Admin" && isLastAdmin) {
+      return { status: 400, error: "Cannot demote the last active Admin." };
+    }
+    if (b.name !== undefined && String(b.name).trim()) user.name = String(b.name).trim();
+    if (b.username !== undefined) {
+      const nextU = String(b.username).trim();
+      if (nextU.length < 3 || /\s/.test(nextU)) {
+        return { status: 400, error: "Username must be at least 3 chars with no spaces." };
+      }
+      if (state.authUsers.some((u) => u.id !== user.id && String(u.username).toLowerCase() === nextU.toLowerCase())) {
+        return { status: 409, error: "Username already taken." };
+      }
+      user.username = nextU;
+    }
+    if (b.email !== undefined) {
+      const nextE = String(b.email).trim().toLowerCase();
+      if (!nextE.includes("@")) return { status: 400, error: "Invalid email address." };
+      if (state.authUsers.some((u) => u.id !== user.id && String(u.email).toLowerCase() === nextE)) {
+        return { status: 409, error: "Email already in use." };
+      }
+      user.email = nextE;
+    }
+    if (b.role === "Admin" || b.role === "Moderator") user.role = b.role;
+    if (b.active !== undefined) user.active = Boolean(b.active);
+    if (b.newPassword) {
+      if (String(b.newPassword).length < 6) {
+        return { status: 400, error: "Password must be at least 6 characters." };
+      }
+      user.passwordHash = hashPassword(b.newPassword);
+    }
+    user.updatedAt = new Date().toISOString();
+    return { status: 200, user: publicUser(user) };
+  });
+
+  if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+  res.json({ user: result.user });
+});
+
+app.delete("/api/auth/users/:id", requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  if (id === req.authUser.id) {
+    return res.status(400).json({ error: "You cannot delete your own active account." });
+  }
+  const result = await updateDb((state) => {
+    const user = (state.authUsers || []).find((u) => u.id === id);
+    if (!user) return { status: 404, error: "User not found." };
+    const activeAdmins = state.authUsers.filter((u) => u.role === "Admin" && u.active !== false);
+    if (user.role === "Admin" && user.active !== false && activeAdmins.length <= 1) {
+      return { status: 400, error: "Cannot delete the last active Admin." };
+    }
+    state.authUsers = state.authUsers.filter((u) => u.id !== id);
+    return { status: 200 };
+  });
+  if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+  res.json({ success: true });
+});
+
 app.get("/api/state", async (_req, res) => {
   const state = await ensureDb();
-  res.json({ ...state, packages: attachPackageCounts(state), kpis: computeKpis(state) });
+  const { authUsers: _hidden, ...publicState } = state;
+  res.json({ ...publicState, packages: attachPackageCounts(state), kpis: computeKpis(state) });
 });
 
 app.get("/api/packages", async (_req, res) => {
@@ -475,7 +828,7 @@ app.get("/api/packages", async (_req, res) => {
   res.json({ packages: attachPackageCounts(state) });
 });
 
-app.post("/api/packages", async (req, res) => {
+app.post("/api/packages", requireAdmin, async (req, res) => {
   const b = req.body || {};
   const speedMbps = Number(b.speedMbps || 20);
   const monthlyPrice = Number(b.monthlyPrice || 600);
@@ -505,7 +858,7 @@ app.post("/api/packages", async (req, res) => {
   res.status(201).json({ package: pkg });
 });
 
-app.patch("/api/packages/:id", async (req, res) => {
+app.patch("/api/packages/:id", requireAdmin, async (req, res) => {
   const { id } = req.params;
   const b = req.body || {};
   const updated = await updateDb((state) => {
@@ -537,7 +890,7 @@ app.patch("/api/packages/:id", async (req, res) => {
   res.json({ package: updated });
 });
 
-app.delete("/api/packages/:id", async (req, res) => {
+app.delete("/api/packages/:id", requireAdmin, async (req, res) => {
   const { id } = req.params;
   const result = await updateDb((state) => {
     if (state.customers.some((c) => c.packageId === id && c.status !== "Left")) {
@@ -551,7 +904,7 @@ app.delete("/api/packages/:id", async (req, res) => {
   res.json({ success: true });
 });
 
-app.get("/api/customers", async (req, res) => {
+app.get("/api/customers", requireStaff, async (req, res) => {
   const state = await ensureDb();
   const q = req.query;
   let list = [...state.customers];
@@ -581,7 +934,7 @@ app.get("/api/customers", async (req, res) => {
   res.json({ customers: list, total: list.length });
 });
 
-app.post("/api/customers", async (req, res) => {
+app.post("/api/customers", requireStaff, async (req, res) => {
   const b = req.body || {};
   const fullName = String(b.fullName || "").trim();
   const phone = String(b.phone || "").trim();
@@ -639,7 +992,7 @@ app.post("/api/customers", async (req, res) => {
   res.status(201).json({ customer: created });
 });
 
-app.post("/api/customers/bulk-extend", async (req, res) => {
+app.post("/api/customers/bulk-extend", requireStaff, async (req, res) => {
   const days = Math.min(60, Math.max(1, Number(req.body?.days || 3)));
   const target = req.body?.target || "Expired";
   const count = await updateDb((state) => {
@@ -661,7 +1014,7 @@ app.post("/api/customers/bulk-extend", async (req, res) => {
   res.json({ updatedCount: count, days });
 });
 
-app.post("/api/customers/import", async (req, res) => {
+app.post("/api/customers/import", requireStaff, async (req, res) => {
   const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
   if (!rows.length) return res.status(400).json({ error: "No rows provided" });
   const importedCount = await updateDb((state) => {
@@ -722,7 +1075,7 @@ app.post("/api/customers/import", async (req, res) => {
   res.json({ importedCount });
 });
 
-app.patch("/api/customers/:id", async (req, res) => {
+app.patch("/api/customers/:id", requireStaff, async (req, res) => {
   const { id } = req.params;
   const b = req.body || {};
   const updated = await updateDb((state) => {
@@ -787,7 +1140,7 @@ app.get("/api/lookup", async (req, res) => {
   res.json({ customer: match, payments, tickets });
 });
 
-app.get("/api/payments", async (_req, res) => {
+app.get("/api/payments", requireStaff, async (_req, res) => {
   const state = await ensureDb();
   res.json({ payments: [...state.payments].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) });
 });
@@ -800,6 +1153,14 @@ app.post("/api/payments", async (req, res) => {
   const method = b.method || "bKash Send Money";
   const isAdminDirect = source === "Admin Desk";
   const rawTrx = String(b.trxId || "").trim();
+
+  let staffUser = null;
+  if (isAdminDirect) {
+    staffUser = await resolveAuthUser(req);
+    if (!staffUser) {
+      return res.status(401).json({ error: "Staff authentication required for direct Admin Desk payments." });
+    }
+  }
 
   if (!customerKey || amount <= 0) {
     return res.status(400).json({ error: "Valid customer and amount required" });
@@ -830,11 +1191,11 @@ app.post("/api/payments", async (req, res) => {
       method,
       trxId,
       senderPhone: String(b.senderPhone || "").trim(),
-      collectedBy: String(b.collectedBy || source),
+      collectedBy: staffUser ? `${staffUser.name} (${staffUser.role})` : String(b.collectedBy || source),
       description: `Bill payment via ${method}`,
       source,
       status: isAdminDirect ? "Verified" : "Pending",
-      verifiedBy: isAdminDirect ? String(b.collectedBy || "Admin Desk") : undefined,
+      verifiedBy: isAdminDirect && staffUser ? `${staffUser.name} (${staffUser.role})` : undefined,
       verifiedAt: isAdminDirect ? now : undefined,
       createdAt: now,
     };
@@ -849,12 +1210,12 @@ app.post("/api/payments", async (req, res) => {
   res.status(201).json(result);
 });
 
-app.patch("/api/payments/:id", async (req, res) => {
+app.patch("/api/payments/:id", requireStaff, async (req, res) => {
   const { id } = req.params;
   const b = req.body || {};
   const action = String(b.action || "").toLowerCase(); // confirm | reject | pending
   const reason = String(b.reason || "TrxID mismatch / payment not received").trim();
-  const verifiedBy = String(b.verifiedBy || "Admin Panel").trim();
+  const verifiedBy = `${req.authUser.name} (${req.authUser.role})`;
 
   if (!["confirm", "verify", "reject", "pending"].includes(action)) {
     return res.status(400).json({ error: "Invalid action. Use confirm, reject, or pending." });
@@ -902,7 +1263,7 @@ app.patch("/api/payments/:id", async (req, res) => {
   res.json(result);
 });
 
-app.get("/api/requests", async (_req, res) => {
+app.get("/api/requests", requireStaff, async (_req, res) => {
   const state = await ensureDb();
   res.json({ requests: [...state.requests].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) });
 });
@@ -937,7 +1298,7 @@ app.post("/api/requests", async (req, res) => {
   res.status(201).json({ request: requestRecord });
 });
 
-app.patch("/api/requests/:id", async (req, res) => {
+app.patch("/api/requests/:id", requireStaff, async (req, res) => {
   const { id } = req.params;
   const { status } = req.body || {};
   const result = await updateDb((state) => {
@@ -1043,7 +1404,7 @@ app.post("/api/tickets", async (req, res) => {
   res.status(201).json({ ticket });
 });
 
-app.patch("/api/tickets/:id", async (req, res) => {
+app.patch("/api/tickets/:id", requireStaff, async (req, res) => {
   const { id } = req.params;
   const b = req.body || {};
   const updated = await updateDb((state) => {
@@ -1059,12 +1420,12 @@ app.patch("/api/tickets/:id", async (req, res) => {
   res.json({ ticket: updated });
 });
 
-app.get("/api/sms", async (_req, res) => {
+app.get("/api/sms", requireStaff, async (_req, res) => {
   const state = await ensureDb();
   res.json({ smsBalance: state.settings.smsBalance, smsLogs: state.smsLogs });
 });
 
-app.post("/api/sms", async (req, res) => {
+app.post("/api/sms", requireAdmin, async (req, res) => {
   const b = req.body || {};
   const message = String(b.message || "").trim();
   if (!message) return res.status(400).json({ error: "Message required" });
@@ -1096,7 +1457,7 @@ app.get("/api/settings", async (_req, res) => {
   res.json({ settings: state.settings, zones: state.zones });
 });
 
-app.patch("/api/settings", async (req, res) => {
+app.patch("/api/settings", requireAdmin, async (req, res) => {
   const b = req.body || {};
   const result = await updateDb((state) => {
     if (b.settings) state.settings = { ...state.settings, ...b.settings };
