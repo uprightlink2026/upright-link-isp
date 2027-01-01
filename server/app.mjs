@@ -684,7 +684,7 @@ app.post("/api/auth/login", async (req, res) => {
     (u) =>
       u.active !== false &&
       (String(u.username || "").toLowerCase() === identifier ||
-        String(u.email || "").toLowerCase() === identifier)
+        (Boolean(u.email) && String(u.email).toLowerCase() === identifier))
   );
   if (!user || !verifyPassword(password, user.passwordHash)) {
     return res.status(401).json({ error: "Invalid ID/email or password." });
@@ -735,13 +735,15 @@ app.patch("/api/auth/me", requireStaff, async (req, res) => {
       user.username = newUsername;
     }
     if (newEmail !== undefined) {
-      if (!newEmail.includes("@")) {
-        return { status: 400, error: "Please enter a valid email address." };
+      if (newEmail && !newEmail.includes("@")) {
+        return { status: 400, error: "Please enter a valid email address (or leave it blank)." };
       }
-      const dup = state.authUsers.some(
-        (u) => u.id !== user.id && String(u.email).toLowerCase() === newEmail
-      );
-      if (dup) return { status: 409, error: "That email is already in use." };
+      if (newEmail) {
+        const dup = state.authUsers.some(
+          (u) => u.id !== user.id && Boolean(u.email) && String(u.email).toLowerCase() === newEmail
+        );
+        if (dup) return { status: 409, error: "That email is already in use." };
+      }
       user.email = newEmail;
     }
     if (newName !== undefined && newName.length > 0) user.name = newName;
@@ -775,8 +777,8 @@ app.post("/api/auth/users", requireAdmin, async (req, res) => {
   if (!name || username.length < 3 || /\s/.test(username)) {
     return res.status(400).json({ error: "Name and username (3+ chars, no spaces) are required." });
   }
-  if (!email || !email.includes("@")) {
-    return res.status(400).json({ error: "A valid email address is required." });
+  if (email && !email.includes("@")) {
+    return res.status(400).json({ error: "Please enter a valid email address (or leave it blank)." });
   }
   if (password.length < 6) {
     return res.status(400).json({ error: "Password must be at least 6 characters." });
@@ -787,7 +789,7 @@ app.post("/api/auth/users", requireAdmin, async (req, res) => {
     const dup = state.authUsers.some(
       (u) =>
         String(u.username).toLowerCase() === username.toLowerCase() ||
-        String(u.email).toLowerCase() === email
+        (Boolean(email) && Boolean(u.email) && String(u.email).toLowerCase() === email)
     );
     if (dup) return { status: 409, error: "Username or email already exists." };
     const now = new Date().toISOString();
@@ -840,8 +842,10 @@ app.patch("/api/auth/users/:id", requireAdmin, async (req, res) => {
     }
     if (b.email !== undefined) {
       const nextE = String(b.email).trim().toLowerCase();
-      if (!nextE.includes("@")) return { status: 400, error: "Invalid email address." };
-      if (state.authUsers.some((u) => u.id !== user.id && String(u.email).toLowerCase() === nextE)) {
+      if (nextE && !nextE.includes("@")) {
+        return { status: 400, error: "Please enter a valid email address (or leave it blank)." };
+      }
+      if (nextE && state.authUsers.some((u) => u.id !== user.id && Boolean(u.email) && String(u.email).toLowerCase() === nextE)) {
         return { status: 409, error: "Email already in use." };
       }
       user.email = nextE;

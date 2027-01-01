@@ -340,12 +340,12 @@ function SettingsContent() {
             />
           </div>
           <div>
-            <label className="font-bold opacity-70 block mb-1">Email Address</label>
+            <label className="font-bold opacity-70 block mb-1">Email Address (Optional)</label>
             <input
-              required
               type="email"
               value={accEmail}
               onChange={(e) => setAccEmail(e.target.value)}
+              placeholder="Optional"
               className="w-full rounded-xl border border-slate-200/80 bg-transparent px-3 py-2 outline-none focus:border-[#f5820d]"
             />
           </div>
@@ -425,9 +425,8 @@ function SettingsContent() {
               className="rounded-xl border border-slate-200/80 bg-transparent px-3 py-2 outline-none focus:border-[#f5820d]"
             />
             <input
-              required
               type="email"
-              placeholder="Email"
+              placeholder="Email (optional)"
               value={newStaff.email}
               onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
               className="rounded-xl border border-slate-200/80 bg-transparent px-3 py-2 outline-none focus:border-[#f5820d]"
@@ -491,7 +490,7 @@ function SettingsContent() {
                         </span>
                       </div>
                       <p className="opacity-65 mt-1">
-                        ID: <strong>@{u.username}</strong> · {u.email}
+                        ID: <strong>@{u.username}</strong>{u.email ? ` · ${u.email}` : ""}
                       </p>
                     </div>
                   </div>
